@@ -1,16 +1,12 @@
 ---
 name: ac-selection
 description: >
-  Select air-conditioning units against a designer's Load Schedule using the Daikin
-  "AC Table" Excel workbook (the file with sheets "Data Spec AC", " AC Table ( Split )",
-  "AC Table ( VRV )", " AC Table ( All )", and Costing sheets). Use this whenever the user
-  wants to choose/select AC equipment, fill an AC equipment schedule, match Daikin models to
-  a cooling-load schedule, or turn a designer spec (e.g. an FCU/CDU load schedule PDF) into a
-  filled selection table — especially when they mention "เลือกเครื่องปรับอากาศ", "AC Table",
-  "Load Schedule", "Design Spec", "FCU/CDU schedule", "Split / VRV selection", or hand over
-  this workbook. The deliverable is the same .xlsx in the original format with the Selection
-  pane filled in. Trigger even if the user just uploads the workbook and a load schedule and
-  asks to "select the units" without naming this skill.
+  Select Daikin AC units against a designer's Load Schedule using the Daikin "AC Table"
+  Excel workbook (sheets "Data Spec AC", AC Table Split/VRV/All, Costing), delivering the
+  same .xlsx with the Selection pane filled. Use whenever the user wants to select AC
+  equipment or fill an AC/FCU/CDU equipment schedule — "เลือกเครื่องปรับอากาศ", "AC Table",
+  "Load Schedule", "Design Spec", "Split / VRV selection" — even if they just upload the
+  workbook plus a load schedule (PDF/image/plan drawing) without naming this skill.
 ---
 
 # AC selection (Daikin "AC Table" workbook)
@@ -38,6 +34,7 @@ or Costing sheets — it only writes the Design and Selection panes of one AC Ta
    | `from-drawing.md` | the designer input is a **plan drawing** (ผังพื้นแอร์): tag anatomy, "printed model wins", forced models |
    | `floor-schedule.md` | floor-band layout questions (bands are on by default anyway) |
    | `bim-export.md` | running `export-bim` on an `Import_FCU_DK_BIM` template |
+   | `extend-rows.md` | the schedule exceeds the template block (~53 units) — `fill-design` exits 1 with "design lines don't fit" |
 
 ## Decide the system (ask if unclear)
 Routing is by the user's instruction:

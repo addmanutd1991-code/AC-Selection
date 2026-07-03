@@ -199,13 +199,17 @@ def write_formulas(ws, selcols, r):
 
 class Catalog:
     def __init__(self, path):
-        ws = openpyxl.load_workbook(path, data_only=True)[CATALOG_SHEET]
+        # read_only: the catalog is scanned once, sequentially — no need for the full
+        # (slow, style-carrying) load; random ws.cell() access is O(n) in this mode,
+        # so read each row as a tuple instead.
+        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+        maxc = max(CAT.values())
         self.rows = []
-        for r in range(9, ws.max_row + 1):
-            model = ws.cell(r, CAT["model"]).value
+        for row in wb[CATALOG_SHEET].iter_rows(min_row=9, max_col=maxc, values_only=True):
+            model = row[CAT["model"] - 1]
             if model in (None, "", "-", "MODEL"): continue
-            rec = {k: ws.cell(r, c).value for k, c in CAT.items()}
-            self.rows.append(rec)
+            self.rows.append({k: row[c - 1] for k, c in CAT.items()})
+        wb.close()
 
     def by_prefix(self, prefix, sysset, current_only=True, svm_only=False, suffix=None):
         out = []
@@ -558,9 +562,6 @@ def fill_design(args):
     lines = json.load(open(args.design, encoding="utf-8"))
     if isinstance(lines, dict) and "lines" in lines: lines = lines["lines"]
     bands = getattr(args, "floor_bands", True)
-    cap = LAST_DATA_ROW - FIRST_DATA_ROW + 1
-    if len(lines) > cap:
-        print(f"WARNING: {len(lines)} lines > template block ({cap}); extra skipped.", file=sys.stderr)
 
     # When floor-bands are on, each change of `floor` opens a separator band row instead of
     # repeating the floor on every data line — the layout the engineer asks for ("แยกชั้น").
@@ -596,6 +597,14 @@ def fill_design(args):
         area, tot = num(ln.get("area_m2")), num(ln.get("total_btu"))
         if area and tot: ws[f"{DESIGN_COLS['btu_per_m2']}{r}"] = round(tot / area, 1)
         r += 1; n += 1
+    if n < len(lines):
+        # Refuse to deliver a truncated schedule: the template data block (rows
+        # 18-70, minus any floor-band rows) is full. Extending the block needs the
+        # formula-cloning procedure in references/extend-rows.md — do that first.
+        print(f"ERROR: only {n} of {len(lines)} design lines fit the template block "
+              f"(rows {FIRST_DATA_ROW}-{LAST_DATA_ROW}, incl. floor bands). Nothing saved. "
+              f"Extend the table first — see references/extend-rows.md.", file=sys.stderr)
+        sys.exit(1)
     wb.save(args.workbook)
     extra = f" + {len(set(ln.get('floor') for ln in lines if ln.get('floor')))} floor band(s)" if bands else ""
     print(f"fill-design: wrote {n} design line(s){extra} into '{ws.title}'.")
@@ -723,7 +732,6 @@ def select(args):
         report.append((r, line_system, ff, total_btu or cfm or 0, rec["model"],
                        None if diff is None else round(diff, 1), "OK" if phase_ok else "phase-alt"))
 
-    wb.save(args.workbook)
     print(f"select: '{ws.title}'  total_margin={args.total_margin:+.0%}  "
           f"inverter={not args.non_inverter}  prefer_phase={not args.ignore_phase}")
     print(f"{'row':>4} {'sys':<5} {'form':<11} {'req':>9} {'model':<26} {'diff%':>6}  status")
@@ -732,11 +740,11 @@ def select(args):
               f"{('' if diff is None else f'{diff:+.1f}'):>6}  {st}")
     print(f"--- {sum(1 for x in report if x[4] is not None)}/{len(report)} matched ---")
 
-    # VRV outdoor (CDU) sizing — cover each CDU group's total Btu
+    # VRV outdoor (CDU) sizing — cover each CDU group's total Btu.
+    # Works on the same in-memory wb: everything it reads (design pane, MODEL, Q'ty)
+    # was written statically above, so no reload is needed.
     if not args.no_odu and args.system in ("vrv", "all"):
-        wb2 = openpyxl.load_workbook(args.workbook)
-        ws2 = wb2[SHEET_BY_SYSTEM[args.system]]
-        sysmap = resolve_systems_all(ws2, args.vrv_cdus, args.split_cdus) if args.system == "all" else {}
+        sysmap = resolve_systems_all(ws, args.vrv_cdus, args.split_cdus) if args.system == "all" else {}
         odu_series = [s.strip() for s in args.vrv_odu_series.split(",") if s.strip()]
         targets = {}
         for tok in (getattr(args, "cdu_target", "") or "").split(","):
@@ -745,9 +753,8 @@ def select(args):
                 k, v = tok.split("=", 1)
                 try: targets[k.strip()] = float(v.strip().replace(",", ""))
                 except ValueError: pass
-        cdu_report = select_cdus(catalog, ws2, args.system, sysmap,
+        cdu_report = select_cdus(catalog, ws, args.system, sysmap,
                                  not args.include_discontinued, odu_series, targets)
-        wb2.save(args.workbook)
         if cdu_report:
             print(f"\nVRV CDU (outdoor) sizing — series {odu_series}, cover total Btu:")
             print(f"{'CDU':<12} {'req Btu/h':>10} {'ODU model':<18} {'ODU Btu/h':>10} {'cover':>6}")
@@ -755,14 +762,13 @@ def select(args):
                 print(f"{cdu:<12} {req:>10,.0f} {str(model)[:18]:<18} {obtu:>10,.0f} "
                       f"{cov*100:>5.0f}%  {note}")
 
-    # Costing sheet — compile all selected models (BOM)
+    # Costing sheet — compile all selected models (BOM), still on the in-memory wb
     if not args.no_costing:
-        wb3 = openpyxl.load_workbook(args.workbook)
-        ac_ws3 = wb3[SHEET_BY_SYSTEM[args.system]]
-        n = write_costing(catalog, wb3, args.system, ac_ws3, selcols)
-        wb3.save(args.workbook)
+        n = write_costing(catalog, wb, args.system, ws, selcols)
         if n:
             print(f"\nCosting: wrote {n} model line(s) into '{COSTING_SHEET[args.system]}'.")
+
+    wb.save(args.workbook)
 
 
 def expand_units(unit_no, qty):
